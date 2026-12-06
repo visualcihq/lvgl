@@ -1,0 +1,47 @@
+name: VisualCI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  renders:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install prerequisites
+        run: |
+          scripts/install-prerequisites.sh
+          scripts/install_pngquant.sh
+      # The same step as ccpp.yml: ASan in this LLVM needs fewer mmap random bits.
+      - name: Fix kernel mmap rnd bits
+        run: sudo sysctl vm.mmap_rnd_bits=28
+
+      # The software renderer's test configuration, which compares with tests/ref_imgs.
+      # A render that differs from its reference is written next to it as <name>_err.png;
+      # failing tests are expected when a render changes, so they don't stop the job.
+      - name: Run tests
+        run: python tests/main.py --update-image --build-options OPTIONS_TEST_SYSHEAP test || true
+
+      # Each reference, or this commit's render where it differs (the _err.png).
+      # The 32-bit variants (.lp32.png) aren't rendered by a 64-bit build.
+      - name: Collect images
+        run: |
+          cd tests/ref_imgs
+          find . -name '*.png' ! -name '*_err.png' ! -name '*.lp32.png' | while read -r f; do
+            src="$f"; [ -f "${f%.png}_err.png" ] && src="${f%.png}_err.png"
+            out="$GITHUB_WORKSPACE/visualci-out/${f#./}"
+            mkdir -p "$(dirname "$out")"
+            cp "$src" "$out"
+          done
+          echo "renders that differ from their reference: $(find . -name '*_err.png' | wc -l)"
+          find "$GITHUB_WORKSPACE/visualci-out" -name '*.png' | wc -l
+
+      - uses: DocSpring/visualci/clients/github-action@v0.2.33
+        with:
+          token: ${{ secrets.VISUALCI_TOKEN }}
+          upload: visualci-out
